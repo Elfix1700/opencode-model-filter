@@ -60,6 +60,7 @@ async function loadUsageFile(file: string): Promise<UsageMap> {
 interface StateData {
   hidePaidModels?: boolean
   freeModels?: string[]
+  paidModels?: string[]
 }
 
 /** Stato globale condiviso fra tutte le location (il plugin storage è per-location). */
@@ -77,6 +78,11 @@ async function readStateFile(file: string): Promise<StateData> {
           (entry): entry is string => typeof entry === "string" && entry.length > 0,
         )
       }
+      if (Array.isArray(record.paidModels)) {
+        state.paidModels = record.paidModels.filter(
+          (entry): entry is string => typeof entry === "string" && entry.length > 0,
+        )
+      }
       return state
     }
   } catch {
@@ -85,10 +91,10 @@ async function readStateFile(file: string): Promise<StateData> {
   return {}
 }
 
-/** Aggiorna il file di stato preservando le altre chiavi (es. freeModels). */
+/** Aggiorna il file di stato preservando le altre chiavi (es. freeModels, paidModels). */
 async function writeStateFile(
   file: string,
-  patch: { hidePaidModels?: boolean; freeModels?: string[] },
+  patch: { hidePaidModels?: boolean; freeModels?: string[]; paidModels?: string[] },
 ): Promise<void> {
   let current: Record<string, unknown> = {}
   try {
@@ -118,12 +124,15 @@ function samePatterns(a: readonly RegExp[], b: readonly RegExp[]): boolean {
 }
 
 /** Un modello è "a pagamento" se ha almeno un tier di costo con prezzo > 0 (cost in opencode.jsonc),
- *  a meno che il suo "providerID/modelID" non corrisponda a un pattern in freeModels. */
+ *  a meno che il suo "providerID/modelID" non corrisponda a un pattern in freeModels.
+ *  paidModels forza "a pagamento" anche se il costo dichiarato è zero (vince su freeModels). */
 function isPaid(
   model: { providerID: string; id: string; cost: readonly { input?: number; output?: number }[] },
   freeMatchers: readonly RegExp[],
+  paidMatchers: readonly RegExp[],
 ): boolean {
   const key = `${model.providerID}/${model.id}`
+  if (paidMatchers.some((matcher) => matcher.test(key))) return true
   if (freeMatchers.some((matcher) => matcher.test(key))) return false
   return model.cost.some((tier) => (tier.input ?? 0) > 0 || (tier.output ?? 0) > 0)
 }
@@ -143,6 +152,7 @@ function sameUsage(a: UsageMap, b: UsageMap): boolean {
 interface PluginOptions {
   hidePaidModels?: boolean
   freeModels?: string[]
+  paidModels?: string[]
   usageFile?: string
   stateFile?: string
 }
@@ -165,9 +175,14 @@ export default Plugin.define({
     const optionFreeModels = Array.isArray(options.freeModels)
       ? options.freeModels.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
       : []
+    const optionPaidModels = Array.isArray(options.paidModels)
+      ? options.paidModels.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+      : []
     let hidePaid = initialState.hidePaidModels ?? options.hidePaidModels === true
     let freeModels = initialState.freeModels ?? optionFreeModels
     let freeMatchers = freeModels.map(compilePattern)
+    let paidModels = initialState.paidModels ?? optionPaidModels
+    let paidMatchers = paidModels.map(compilePattern)
     let usage: UsageMap = await loadUsageFile(usageFile)
 
     const exhaustedKeys = (): string[] =>
@@ -205,7 +220,7 @@ export default Plugin.define({
 
       for (const model of all) {
         const key = `${model.providerID}/${model.id}`
-        const paid = isPaid(model, freeMatchers)
+        const paid = isPaid(model, freeMatchers, paidMatchers)
 
         if (hidePaid && paid) {
           // I modelli configurati esplicitamente vengono ripristinati dai default al commit:
@@ -265,6 +280,7 @@ export default Plugin.define({
               `Filtro modelli a pagamento: ${hidePaid ? "attivo" : "disattivo"}`,
               `Modelli con quota esaurita: ${exhausted.length > 0 ? exhausted.join(", ") : "nessuno"}`,
               `Modelli sempre considerati gratuiti: ${freeModels.length > 0 ? freeModels.join(", ") : "nessuno"}`,
+              `Modelli sempre considerati a pagamento: ${paidModels.length > 0 ? paidModels.join(", ") : "nessuno"}`,
               `File quota: ${usageFile}`,
             ].join("\n"),
           })
@@ -303,6 +319,16 @@ export default Plugin.define({
           }
           if (!samePatterns(nextMatchers, freeMatchers)) {
             freeMatchers = nextMatchers
+            changed = true
+          }
+          const nextPaidModels = next.paidModels ?? optionPaidModels
+          const nextPaidMatchers = nextPaidModels.map(compilePattern)
+          if (!sameList(nextPaidModels, paidModels)) {
+            paidModels = nextPaidModels
+            changed = true
+          }
+          if (!samePatterns(nextPaidMatchers, paidMatchers)) {
+            paidMatchers = nextPaidMatchers
             changed = true
           }
           if (changed) {
