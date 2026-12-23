@@ -1,0 +1,23 @@
+{
+  "name": "opencode-model-filter",
+  "version": "0.1.0",
+  "description": "Nasconde i modelli a pagamento e mostra il badge 'quota finita' sui modelli gratuiti con quota esaurita",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Elfix1700/opencode-model-filter.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./rpc": "./src/rpc.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "^2.6.7"
+  }
+}
