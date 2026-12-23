@@ -64,14 +64,25 @@ Il filtro attivo/disattivo è salvato in `~/.config/opencode/model-filter.json`:
 
 ```json
 {
-  "hidePaidModels": true
+  "hidePaidModels": true,
+  "freeModels": ["groq/*"]
 }
 ```
 
 Tutte le istanze del plugin (una per location) leggono questo file e applicano
 il filtro al proprio registro modelli. Il file è scritto dal toggle del desktop,
-dai comandi TUI e dalle chiamate RPC; se non esiste, si parte da `false` (o dal
-valore dell'opzione `hidePaidModels` del plugin).
+dai comandi TUI e dalle chiamate RPC (che aggiornano solo `hidePaidModels` e
+preservano `freeModels`); se non esiste, si parte da `false` (o dal valore
+dell'opzione `hidePaidModels` del plugin).
+
+`freeModels` è un elenco di pattern (`*` come jolly) nel formato
+`providerID/modelID` per i modelli che vanno considerati gratuiti anche se il
+loro `cost` dichiara un prezzo. Serve per i provider con piano gratuito, come
+Groq: il catalogo riporta il prezzo di listino, ma l'account free tier non
+paga. Con `"groq/*"` tutti i modelli Groq restano visibili; si possono usare
+pattern più stretti come `"groq/openai/gpt-oss-*"` o voci esatte come
+`"groq/openai/gpt-oss-120b"`. Le modifiche a `freeModels` vengono rilevate
+dal polling come il resto del file.
 
 ## Requisiti
 
@@ -112,7 +123,7 @@ pagina non compare subito, premere Reload nella stessa schermata.
 
 ### Installare da una release
 
-Le release sono taggate su GitHub (la prima è `v0.1.0`). Al posto di
+Le release sono taggate su GitHub (ultima: `v0.1.1`). Al posto di
 `git clone` si può scaricare lo zip o il tarball dalla pagina Releases,
 estrarlo, eseguire `npm install` nella cartella e registrare il percorso in
 `opencode.json` come sopra. Il codice non ha una fase di build: i file
@@ -127,7 +138,7 @@ Due comandi disponibili nella palette comandi (o come slash command):
 - `/filtra-modelli`: attiva o disattiva il filtro. Il risultato viene mostrato
   come messaggio di sistema nella sessione.
 - `/stato-filtro-modelli`: mostra se il filtro è attivo, i modelli con quota
-  esaurita e il percorso del file quota.
+  esaurita, i pattern di `freeModels` e il percorso del file quota.
 
 ### Desktop
 
@@ -156,6 +167,7 @@ Nella voce `plugins` di `opencode.json(c)` si possono passare opzioni:
       "package": "/percorso/assoluto/opencode-model-filter",
       "options": {
         "hidePaidModels": true,
+        "freeModels": ["groq/*"],
         "usageFile": "/percorso/model-usage.json",
         "stateFile": "/percorso/model-filter.json"
       }
@@ -166,6 +178,8 @@ Nella voce `plugins` di `opencode.json(c)` si possono passare opzioni:
 
 - `hidePaidModels`: valore iniziale del filtro, usato solo se il file di stato
   non esiste.
+- `freeModels`: pattern dei modelli sempre considerati gratuiti, usati solo se
+  il file di stato non contiene già una chiave `freeModels`.
 - `usageFile`: percorso del file quota (default
   `~/.config/opencode/model-usage.json`).
 - `stateFile`: percorso del file di stato (default
@@ -173,8 +187,12 @@ Nella voce `plugins` di `opencode.json(c)` si possono passare opzioni:
 
 ### Rendere gratuito un modello
 
-Se un modello ha un `cost` positivo ma lo si vuole trattare come gratuito, si
-può intervenire in `opencode.jsonc` dentro `provider.<id>.models`:
+Il modo consigliato è aggiungere un pattern in `freeModels` nel file di stato
+(vedi sopra): vale per qualsiasi provider, non richiede di toccare
+`opencode.jsonc` e non dipende dal catalogo.
+
+In alternativa si può provare a impostare `cost` a zero in `opencode.jsonc`
+dentro `provider.<id>.models`:
 
 ```jsonc
 "claude-opus-5-5": {
@@ -186,7 +204,8 @@ può intervenire in `opencode.jsonc` dentro `provider.<id>.models`:
 Attenzione: per i modelli con un ID presente nel catalogo models.dev il costo
 viene comunque ereditato dal catalogo. La maggior parte dei modelli dei
 provider `litellm` e `mistral`, per esempio, risulta a pagamento per questo
-motivo, e con il filtro attivo sparisce dalla lista.
+motivo, e con il filtro attivo sparisce dalla lista; in questi casi usare
+`freeModels`.
 
 ## Disattivare il plugin
 

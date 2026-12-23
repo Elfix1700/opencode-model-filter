@@ -1,6 +1,6 @@
 {
   "name": "opencode-model-filter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Nasconde i modelli a pagamento e mostra il badge 'quota finita' sui modelli gratuiti con quota esaurita",
   "license": "MIT",
   "repository": {

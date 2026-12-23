@@ -1,6 +1,6 @@
 import { readFile, rename, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { ModelFilter } from "./rpc.js"
 
@@ -57,28 +57,74 @@ async function loadUsageFile(file: string): Promise<UsageMap> {
   }
 }
 
+interface StateData {
+  hidePaidModels?: boolean
+  freeModels?: string[]
+}
+
 /** Stato globale condiviso fra tutte le location (il plugin storage è per-location). */
-async function readStateFile(file: string): Promise<boolean | undefined> {
+async function readStateFile(file: string): Promise<StateData> {
   try {
     const data = JSON.parse(await readFile(file, "utf8")) as unknown
-    if (data !== null && typeof data === "object" && "hidePaidModels" in data) {
-      const value = (data as { hidePaidModels: unknown }).hidePaidModels
-      if (typeof value === "boolean") return value
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+      const record = data as Record<string, unknown>
+      const state: StateData = {}
+      if (typeof record.hidePaidModels === "boolean") {
+        state.hidePaidModels = record.hidePaidModels
+      }
+      if (Array.isArray(record.freeModels)) {
+        state.freeModels = record.freeModels.filter(
+          (entry): entry is string => typeof entry === "string" && entry.length > 0,
+        )
+      }
+      return state
     }
   } catch {
     // file assente o malformato
   }
-  return undefined
+  return {}
 }
 
-async function writeStateFile(file: string, value: boolean): Promise<void> {
+/** Aggiorna il file di stato preservando le altre chiavi (es. freeModels). */
+async function writeStateFile(
+  file: string,
+  patch: { hidePaidModels?: boolean; freeModels?: string[] },
+): Promise<void> {
+  let current: Record<string, unknown> = {}
+  try {
+    const data = JSON.parse(await readFile(file, "utf8")) as unknown
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+      current = data as Record<string, unknown>
+    }
+  } catch {
+    // file assente o malformato: riparte da un oggetto vuoto
+  }
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-  await writeFile(tmp, JSON.stringify({ hidePaidModels: value }, null, 2) + "\n")
+  await writeFile(tmp, JSON.stringify({ ...current, ...patch }, null, 2) + "\n")
   await rename(tmp, file)
 }
 
-/** Un modello è "a pagamento" se ha almeno un tier di costo con prezzo > 0 (cost in opencode.jsonc). */
-function isPaid(model: { cost: readonly { input?: number; output?: number }[] }): boolean {
+function compilePattern(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")
+  return new RegExp(`^${escaped}$`)
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
+
+function samePatterns(a: readonly RegExp[], b: readonly RegExp[]): boolean {
+  return a.length === b.length && a.every((value, index) => value.source === b[index].source)
+}
+
+/** Un modello è "a pagamento" se ha almeno un tier di costo con prezzo > 0 (cost in opencode.jsonc),
+ *  a meno che il suo "providerID/modelID" non corrisponda a un pattern in freeModels. */
+function isPaid(
+  model: { providerID: string; id: string; cost: readonly { input?: number; output?: number }[] },
+  freeMatchers: readonly RegExp[],
+): boolean {
+  const key = `${model.providerID}/${model.id}`
+  if (freeMatchers.some((matcher) => matcher.test(key))) return false
   return model.cost.some((tier) => (tier.input ?? 0) > 0 || (tier.output ?? 0) > 0)
 }
 
@@ -96,6 +142,7 @@ function sameUsage(a: UsageMap, b: UsageMap): boolean {
 
 interface PluginOptions {
   hidePaidModels?: boolean
+  freeModels?: string[]
   usageFile?: string
   stateFile?: string
 }
@@ -114,7 +161,13 @@ export default Plugin.define({
         : DEFAULT_STATE_FILE
 
     // Stato globale: file condiviso, fallback sulle options del plugin.
-    let hidePaid = (await readStateFile(stateFile)) ?? options.hidePaidModels === true
+    const initialState = await readStateFile(stateFile)
+    const optionFreeModels = Array.isArray(options.freeModels)
+      ? options.freeModels.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+      : []
+    let hidePaid = initialState.hidePaidModels ?? options.hidePaidModels === true
+    let freeModels = initialState.freeModels ?? optionFreeModels
+    let freeMatchers = freeModels.map(compilePattern)
     let usage: UsageMap = await loadUsageFile(usageFile)
 
     const exhaustedKeys = (): string[] =>
@@ -124,7 +177,7 @@ export default Plugin.define({
       if (next === hidePaid) return
       hidePaid = next
       try {
-        await writeStateFile(stateFile, hidePaid)
+        await writeStateFile(stateFile, { hidePaidModels: hidePaid })
       } catch {
         // se il file non è scrivibile vale comunque lo stato in memoria
       }
@@ -152,7 +205,7 @@ export default Plugin.define({
 
       for (const model of all) {
         const key = `${model.providerID}/${model.id}`
-        const paid = isPaid(model)
+        const paid = isPaid(model, freeMatchers)
 
         if (hidePaid && paid) {
           // I modelli configurati esplicitamente vengono ripristinati dai default al commit:
@@ -211,6 +264,7 @@ export default Plugin.define({
             text: [
               `Filtro modelli a pagamento: ${hidePaid ? "attivo" : "disattivo"}`,
               `Modelli con quota esaurita: ${exhausted.length > 0 ? exhausted.join(", ") : "nessuno"}`,
+              `Modelli sempre considerati gratuiti: ${freeModels.length > 0 ? freeModels.join(", ") : "nessuno"}`,
               `File quota: ${usageFile}`,
             ].join("\n"),
           })
@@ -236,8 +290,22 @@ export default Plugin.define({
         if (stateStamp !== lastStateStamp) {
           lastStateStamp = stateStamp
           const next = await readStateFile(stateFile)
-          if (typeof next === "boolean" && next !== hidePaid) {
-            hidePaid = next
+          let changed = false
+          if (typeof next.hidePaidModels === "boolean" && next.hidePaidModels !== hidePaid) {
+            hidePaid = next.hidePaidModels
+            changed = true
+          }
+          const nextFreeModels = next.freeModels ?? optionFreeModels
+          const nextMatchers = nextFreeModels.map(compilePattern)
+          if (!sameList(nextFreeModels, freeModels)) {
+            freeModels = nextFreeModels
+            changed = true
+          }
+          if (!samePatterns(nextMatchers, freeMatchers)) {
+            freeMatchers = nextMatchers
+            changed = true
+          }
+          if (changed) {
             await ctx.model.reload()
             await registration.events.emit("changed", { hidePaidModels: hidePaid })
           }
